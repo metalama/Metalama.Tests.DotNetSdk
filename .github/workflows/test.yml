@@ -620,7 +620,7 @@ jobs:
       with:
         path: |
           ./.build-cache
-        key: build-${{ env.CacheKeyPrefix }}-${{ matrix.os }}-${{ matrix.sdk-source }}-${{ steps.sdk-version.outputs.version }}-${{ matrix.project-type }}-${{ matrix.build-tool }}
+        key: build-diag2436-${{ env.CacheKeyPrefix }}-${{ matrix.os }}-${{ matrix.sdk-source }}-${{ steps.sdk-version.outputs.version }}-${{ matrix.project-type }}-${{ matrix.build-tool }}
 
     # global.json must be present for setup-dotnet to work.
     - name: Create temporary global.json
@@ -964,7 +964,7 @@ jobs:
       run: |
         cd src/Metalama.Tests.DotNetSdk
         if ('${{ matrix.build-tool }}' -eq 'dotnet') {
-          dotnet build -p:WarningsAsErrors=CS8785
+          dotnet build -p:WarningsAsErrors=CS8785 -bl:build.binlog
         } else {
           # MSBuild.exe is a .NET Framework host and, unlike `dotnet build`, does
           # not restore implicitly -- without -restore the build fails on missing
@@ -975,6 +975,32 @@ jobs:
           msbuild -restore -p:WarningsAsErrors=CS8785
         }
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    # Diagnostic for metalama/Metalama#2436: the same build with the Metalama transformations disabled.
+    - name: Diagnostic build without Metalama
+      shell: pwsh
+      if: failure()
+      continue-on-error: true
+      run: |
+        cd src/Metalama.Tests.DotNetSdk
+        dotnet build -f net11.0-android -p:MetalamaEnabled=false -bl:build-nometalama.binlog
+        dotnet nuget why Metalama.Tests.DotNetSdk.csproj Microsoft.Extensions.Logging.Abstractions
+        dotnet list package --include-transitive
+
+    - name: Upload diagnostics
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: diag-${{ matrix.os }}-${{ matrix.dotnet-version }}-${{ matrix.project-type }}-${{ matrix.sdk-source }}-${{ matrix.build-tool }}
+        path: |
+          src/Metalama.Tests.DotNetSdk/*.binlog
+          src/Metalama.Tests.DotNetSdk/obj/project.assets.json
+          src/Metalama.Tests.DotNetSdk/obj/*.nuget.g.props
+          src/Metalama.Tests.DotNetSdk/obj/*.nuget.g.targets
+          src/Metalama.Tests.DotNetSdk/*.csproj
+          nuget.config
+          global.json
+        if-no-files-found: warn
 
     - name: Verify Transformations
       shell: pwsh
@@ -1028,7 +1054,7 @@ jobs:
       uses: actions/cache/save@v4
       with:
         path: ./.build-cache
-        key: build-${{ env.CacheKeyPrefix }}-${{ matrix.os }}-${{ matrix.sdk-source }}-${{ steps.sdk-version.outputs.version }}-${{ matrix.project-type }}-${{ matrix.build-tool }}
+        key: build-diag2436-${{ env.CacheKeyPrefix }}-${{ matrix.os }}-${{ matrix.sdk-source }}-${{ steps.sdk-version.outputs.version }}-${{ matrix.project-type }}-${{ matrix.build-tool }}
 
   # Generate test summary after all tests complete
   generate-summary:
