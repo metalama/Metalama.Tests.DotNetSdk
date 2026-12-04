@@ -287,71 +287,52 @@ excludes would add the missing cells, at the cost of a much larger matrix.
 
 To exercise only these jobs, dispatch with e.g. `build-tool: msbuild-x64`.
 
-## Updating the macOS MAUI version pins
+## macOS MAUI: latest by default, overrides when the image lags
 
-`.github/workflows/test.yml` builds MAUI projects on macOS. The iOS and Mac
-Catalyst target frameworks require the active Xcode to match the Xcode that the
-installed .NET iOS/MacCatalyst workload was built for, otherwise the build fails
-with `error : This version of .NET for iOS (NN.N.xxxxx) requires Xcode NN.N`.
+The purpose of this repository is to test the **latest available** SDK. The macOS
+MAUI cells do too: they take the latest SDK, the latest workload set of that SDK,
+and the newest stable Xcode on the runner image. Do not pin them "to be safe".
+A pin freezes the cell on an old SDK, and nothing tells you when it falls behind.
 
-These macOS jobs cannot use the latest .NET SDK, because:
+The constraint they live with: the iOS and Mac Catalyst target frameworks require
+the active Xcode to be the one the installed .NET iOS/MacCatalyst workload was
+built for, otherwise the build fails with
+`error : This version of .NET for iOS (NN.N.xxxxx) requires Xcode NN.N`.
+`setup-xcode` can only *select* an Xcode already on the image, and GitHub images
+lag Apple's Xcode releases by weeks.
 
-- The GitHub `macos-15` runner image lags Apple's Xcode releases by weeks, and
-  `setup-xcode` can only *select* an Xcode already on the image — it cannot
-  download one.
-- Microsoft's iOS/MacCatalyst workloads lag the .NET SDK by a feature band, so
-  the latest SDK has no matching iOS workload yet.
-
-So the macOS MAUI jobs are **pinned** in the `env:` block at the top of
-`test.yml`:
-
-- `MACOS_MAUI_SDK_10_0`, `MACOS_MAUI_SDK_11_0` — the SDK version, which for the
-  released bands is also the workload-set version passed to
-  `dotnet workload install --version`.
-- `MACOS_MAUI_WORKLOADSET_11_0` — the workload-set version, needed only where it
-  differs from the SDK version. It does for .NET 11 (SDK `11.0.100` ships with
-  set `11.0.100.1`); for .NET 10 the two are identical, so that band has no such
-  variable and the install step reuses the SDK pin.
-- `MACOS_MAUI_XCODE_10_0` / `_11_0` — the Xcode the pinned workload requires.
-
-**The two bands run on different macOS images.** .NET 10 runs on `macos-15`
-(Xcode up to 26.3). .NET 11 needs Xcode 27.2, which only the `xcode-27` image
-(macOS 27) has, so the `os` axis carries `xcode-27` for the .NET 11 `maui` and
-`maui-blazor` cells and for nothing else. Every other macOS cell, including the
-non-MAUI .NET 11 ones, stays on `macos-15`. The macOS-only steps test
+**The MAUI cells run on the `xcode-27` image**, which carries the newest Xcode
+(macOS 27, Xcode 27.0–27.2). As of 2026-12, the latest workloads of both bands
+require Xcode 27.2: `dotnet-10.0.1xx-xcode27.2.10000` (workload set `10.0.404`)
+and `dotnet-11.0.1xx-xcode27.2.11039` (workload set `11.0.100.1`). `macos-15`
+tops out at Xcode 26.3, so it runs every macOS cell *except* `maui` and
+`maui-blazor`, and `xcode-27` runs those alone. The macOS-only steps test
 `runner.os == 'macOS'`, not a runner label, so they apply to both images.
 
-The pins lag intentionally. **Review them periodically** (roughly monthly, or
-whenever a macOS MAUI job fails with a `requires Xcode` error):
+When Apple ships a new Xcode, the latest workload will soon require it while the
+image does not have it yet. The cells then fail with the error above. That is a
+real gap in the platform, not a bug here. If they must be green before the image
+catches up, set the overrides in the `env:` block of `test.yml`, which are all
+empty by default:
 
-1. Find the newest Xcode on the runner image of each band — the macos-15 and
-   xcode-27-arm64 readmes under
-   <https://github.com/actions/runner-images/tree/main/images/macos> — and note
-   the highest `Xcode` version listed.
-2. For each pinned .NET version, browse <https://github.com/dotnet/macios/releases>
-   and find the **newest** release for that .NET major whose body says
-   *"Xcode X.Y is required"* with `X.Y` **less than or equal to** the runner's
-   newest Xcode.
-   - Read the required Xcode from the release **body**, never the tag name —
-     the tag is stale (e.g. tag `...xcode26.2...` whose body requires Xcode 26.3).
-   - The release's workload-set version band (e.g. `10.0.2xx`) must be a band
-     `dotnet` can install — it just needs an SDK of the same band, which the
-     pin itself provides.
-3. From that release body, take the **workload set version** (e.g. `10.0.202`)
-   and set the matching `MACOS_MAUI_SDK_*`. If the required Xcode changed, also
-   update the matching `MACOS_MAUI_XCODE_*`. If the workload-set version is not
-   the SDK version (as for `11.0.100` / `11.0.100.1`), set `MACOS_MAUI_SDK_*`
-   from the SDK release and `MACOS_MAUI_WORKLOADSET_*` from the macios release
-   body.
-4. When the runner image gains a newer Xcode, repeat — the pins can then move up
-   to a newer macios release. When a band's required Xcode leaves its image
-   behind entirely, move the band to the image that has it, as .NET 11 moved to
-   `xcode-27` — do not fall back to a preview SDK to stay on the old image.
+- `MACOS_MAUI_SDK_10_0` / `_11_0`: the SDK version.
+- `MACOS_MAUI_WORKLOADSET_10_0` / `_11_0`: the workload-set version passed to
+  `dotnet workload install --version`.
+- `MACOS_MAUI_XCODE_10_0` / `_11_0`: the Xcode that workload requires.
 
-This is deliberate manual maintenance: there is no way to be on the latest .NET
-SDK and a working iOS/MacCatalyst workload at the same time during the gap
-between an Xcode release and the runner image picking it up.
+To fill them for a band:
 
+1. Find the newest Xcode on the image in the xcode-27-arm64 readme under
+   <https://github.com/actions/runner-images/tree/main/images/macos>.
+2. In <https://github.com/dotnet/macios/releases>, find the **newest** release for
+   that .NET major whose body says *"Xcode X.Y is required"* with `X.Y` on the
+   image. Read the required Xcode from the release **body**, never the tag name:
+   tags are stale.
+3. Take the workload set version from that release body, and the SDK version it
+   names ("make sure it shows `NN.N.NNN`").
+
+**Clear the overrides as soon as the image catches up.** If an image is left
+behind for good, move the MAUI cells to a newer image rather than pin.
 
 ## Which .NET bands are on the matrix, and the 256-cell cap
 
@@ -450,9 +431,8 @@ PPA publishes `dotnet11` for noble (24.04) and jammy (22.04). `ubuntu-22.04` sta
 excluded for `11.0`: it is on the matrix only because `dotnet10` has no noble
 package, and `dotnet11` does.
 
-**macOS MAUI runs on `xcode-27`.** The .NET 11 iOS and Mac Catalyst workload
-(`dotnet-11.0.1xx-xcode27.2-11039`) requires Xcode 27.2, and `macos-15` tops out
-at Xcode 26.3. See "Updating the macOS MAUI version pins".
+**macOS MAUI runs on `xcode-27`**, as it does for .NET 10. See "macOS MAUI: latest
+by default, overrides when the image lags".
 
 **It is 79 of the 153 cells.** Dispatching with `dotnet-version: 11.0` selects
 those alone.
