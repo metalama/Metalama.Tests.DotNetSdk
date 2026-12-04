@@ -16,6 +16,7 @@ on:
           - windows-latest
           - windows-11-vs2026-arm
           - macos-15
+          - xcode-27
       dotnet-version:
         description: '.NET SDK version (or "all" for full matrix)'
         required: false
@@ -72,43 +73,31 @@ env:
   SUMMARY_ISSUE_NUMBER: 12  # Issue number for this branch
 
   # ═══════════════════════════════════════════════════════════════════════════
-  # macOS MAUI version pins — UPDATE PERIODICALLY. See CLAUDE.md for the procedure.
+  # macOS MAUI: optional overrides. Empty means "latest", which is the default.
   # ═══════════════════════════════════════════════════════════════════════════
   # On macOS the maui / maui-blazor jobs build the iOS and Mac Catalyst target
-  # frameworks. Those builds fail unless the active Xcode matches the Xcode the
-  # installed .NET iOS/MacCatalyst workload was built for:
+  # frameworks. Those builds fail unless the active Xcode is the one the installed
+  # .NET iOS/MacCatalyst workload was built for:
   #   error : This version of .NET for iOS (NN.N.xxxxx) requires Xcode NN.N.
   #
-  # Two moving parts make "just use the latest" impossible:
-  #   1. The GitHub macos-15 runner image lags Apple's Xcode releases by weeks,
-  #      so the Xcode the latest workload wants is often not installed at all —
-  #      and maxim-lobanov/setup-xcode can only SELECT an Xcode already on the
-  #      image, it cannot download one. (We chased a hardcoded Xcode pin ~10
-  #      times; it always broke again when the workload's floor moved past the
-  #      image.)
-  #   2. Microsoft's iOS/MacCatalyst workloads lag the .NET SDK by a feature
-  #      band, so the very latest SDK has no matching iOS workload at all.
+  # These cells run on the xcode-27 runner image, which carries the newest Xcode,
+  # and track the latest everything: the latest SDK, the latest workload set of
+  # that SDK, and the newest stable Xcode on the image.
   #
-  # So for these jobs we deliberately do NOT track "latest". Each .NET version is
-  # pinned to the newest dotnet/macios release whose required Xcode is present on
-  # the runner image. Each pin is one matched set: the SDK version (which equals
-  # the workload-set version) plus the Xcode that release requires. Sources:
+  # When the latest workload requires an Xcode the image does not have yet, these
+  # cells fail with the error above. That is a real gap in the platform, and it
+  # closes when the runner image catches up. To get the cells green before then,
+  # set the overrides below to the newest dotnet/macios release whose required
+  # Xcode is on the image, and clear them again once the image catches up.
+  # CLAUDE.md documents the procedure.
   #   - workload set + required Xcode: https://github.com/dotnet/macios/releases
-  #   - Xcode versions on the runner:  actions/runner-images macos-15 readme
-  MACOS_MAUI_SDK_10_0:  '10.0.202'    # dotnet-10.0.1xx-xcode26.2-10233 -> Xcode 26.3
-  # .NET 11 is in preview and lags hardest: preview 4 and later require Xcode
-  # 26.4+, which in turn requires macOS 26.2 -- the macos-15 image tops out at
-  # Xcode 26.3. dotnet-11.0.1xx-preview3 is therefore the newest .NET 11 macios
-  # release this runner can host. It will move up only when the OS axis gains a
-  # macos-26 runner, not when a newer preview ships.
-  MACOS_MAUI_SDK_11_0:  '11.0.100-preview.3.26207.106'   # dotnet-11.0.1xx-preview3-11588 -> Xcode 26.3
-  MACOS_MAUI_XCODE_10_0: '26.3'
-  MACOS_MAUI_XCODE_11_0: '26.3'
-  # The workload SET version is normally the SDK version, which is why the .NET 10
-  # pin above serves as both. The .NET 11 previews break that: SDK
-  # 11.0.100-preview.3.26207.106 ships alongside workload set
-  # 11.0.100-preview.3.26214.1. So this band carries an explicit set pin.
-  MACOS_MAUI_WORKLOADSET_11_0: '11.0.100-preview.3.26214.1'
+  #   - Xcode versions on the runner:  actions/runner-images xcode-27-arm64 readme
+  MACOS_MAUI_SDK_10_0: ''
+  MACOS_MAUI_SDK_11_0: ''
+  MACOS_MAUI_WORKLOADSET_10_0: ''
+  MACOS_MAUI_WORKLOADSET_11_0: ''
+  MACOS_MAUI_XCODE_10_0: ''
+  MACOS_MAUI_XCODE_11_0: ''
   # ═══════════════════════════════════════════════════════════════════════════
 
   # Workflow-level so the dependency-seeding job can key its cache on it too.
@@ -366,7 +355,7 @@ jobs:
       matrix:
         # When input is 'all' or empty, use full array; otherwise wrap single value in array
         # Find and replace macos-15 to macos-latest as soon as macos-15 get out of preview.
-        os: ${{ inputs.os != 'all' && inputs.os != '' && fromJson(format('["{0}"]', inputs.os)) || fromJson('["ubuntu-24.04", "ubuntu-22.04", "ubuntu-24.04-arm", "windows-latest", "windows-11-vs2026-arm", "macos-15"]') }}
+        os: ${{ inputs.os != 'all' && inputs.os != '' && fromJson(format('["{0}"]', inputs.os)) || fromJson('["ubuntu-24.04", "ubuntu-22.04", "ubuntu-24.04-arm", "windows-latest", "windows-11-vs2026-arm", "macos-15", "xcode-27"]') }}
         dotnet-version: ${{ inputs.dotnet-version != 'all' && inputs.dotnet-version != '' && fromJson(format('["{0}"]', inputs.dotnet-version)) || fromJson('["10.0", "11.0"]') }}
         project-type: ${{ inputs.project-type != 'all' && inputs.project-type != '' && fromJson(format('["{0}"]', inputs.project-type)) || fromJson('["console", "maui", "maui-blazor", "mvc", "razor", "blazor", "blazorwasm", "winforms", "wpf"]') }}  # dotnet new list
         sdk-source: ${{ inputs.sdk-source != 'all' && inputs.sdk-source != '' && fromJson(format('["{0}"]', inputs.sdk-source)) || fromJson('["setup-dotnet", "setup-dotnet-x86", "apt"]') }}
@@ -484,12 +473,40 @@ jobs:
           - sdk-source: setup-dotnet-x86
             build-tool: msbuild-x86
 
-          # There is no .NET 11 apt package. The dotnet/backports PPA publishes
-          # dotnet6..dotnet10 only; Canonical does not package .NET previews, and
-          # will not until .NET 11 reaches GA. `apt-get install dotnet11` fails
-          # outright, so the whole apt axis is excluded for this band.
-          - dotnet-version: '11.0'
+          # ── macOS runners ────────────────────────────────────────────────────
+          # The MAUI cells need the newest Xcode, which only the xcode-27 image
+          # has: the latest iOS and Mac Catalyst workloads of both .NET 10 and
+          # .NET 11 require Xcode 27.2. The MAUI cells therefore run on xcode-27
+          # instead of macos-15, and xcode-27 runs nothing else: every other
+          # macOS cell stays on macos-15.
+          - os: macos-15
+            project-type: maui
+          - os: macos-15
+            project-type: maui-blazor
+          - os: xcode-27
+            project-type: console
+          - os: xcode-27
+            project-type: mvc
+          - os: xcode-27
+            project-type: razor
+          - os: xcode-27
+            project-type: blazor
+          - os: xcode-27
+            project-type: blazorwasm
+          - os: xcode-27
+            project-type: winforms
+          - os: xcode-27
+            project-type: wpf
+          - os: xcode-27
+            sdk-source: setup-dotnet-x86
+          - os: xcode-27
             sdk-source: apt
+          - os: xcode-27
+            build-tool: msbuild-x64
+          - os: xcode-27
+            build-tool: msbuild-x86
+          - os: xcode-27
+            build-tool: msbuild-arm64
 
           # ubuntu-22.04 is only used for .NET 10.0 apt (dotnet10 package not available for 24.04)
           - os: ubuntu-22.04
@@ -517,7 +534,7 @@ jobs:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       IS_POSTSHARP_OWNED: true
       TEAMCITY_CLOUD_TOKEN: ${{ secrets.TEAMCITY_CLOUD_TOKEN }}
-      ConsoleAnsi: ${{ (matrix.os == 'ubuntu-24.04' || matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-24.04-arm' || matrix.os == 'macos-15') && 'No' || 'Detect' }} # https://github.com/orgs/community/discussions/136868
+      ConsoleAnsi: ${{ (matrix.os == 'ubuntu-24.04' || matrix.os == 'ubuntu-22.04' || matrix.os == 'ubuntu-24.04-arm' || matrix.os == 'macos-15' || matrix.os == 'xcode-27') && 'No' || 'Detect' }} # https://github.com/orgs/community/discussions/136868
       MetalamaAssemblyLocatorHooksDirectory: '../..'
       # CacheKeyPrefix is defined at workflow level so the seeding job shares it.
 
@@ -540,19 +557,16 @@ jobs:
       if: matrix.sdk-source != 'apt'
       shell: pwsh
       run: |
-        # macOS maui/maui-blazor jobs build the iOS + Mac Catalyst TFMs and so need
-        # an SDK + workload set whose required Xcode is installed on the runner. The
-        # latest SDK does NOT qualify (see the macOS MAUI version pins in the env
-        # block above and CLAUDE.md), so for those jobs we use the pinned version.
-        # Every other job keeps tracking the latest SDK.
-        $isMacMaui = ('${{ matrix.os }}' -eq 'macos-15') -and ('${{ matrix.project-type }}' -eq 'maui' -or '${{ matrix.project-type }}' -eq 'maui-blazor')
+        # Every job tracks the latest SDK. macOS maui/maui-blazor jobs take an
+        # override instead only when one is set in the env block above.
+        $isMacMaui = $IsMacOS -and ('${{ matrix.project-type }}' -eq 'maui' -or '${{ matrix.project-type }}' -eq 'maui-blazor')
         $pin = @{
           '10.0' = '${{ env.MACOS_MAUI_SDK_10_0 }}'
           '11.0' = '${{ env.MACOS_MAUI_SDK_11_0 }}'
         }['${{ matrix.dotnet-version }}']
         if ($isMacMaui -and $pin) {
           $exactVersion = $pin
-          Write-Host "macOS MAUI job: pinned .NET ${{ matrix.dotnet-version }} to $exactVersion (Xcode-compatible workload set)."
+          Write-Host "macOS MAUI job: .NET ${{ matrix.dotnet-version }} overridden to $exactVersion."
         } else {
           $exactVersion = .\GetLatestVersion.ps1 -VersionPrefix "${{ matrix.dotnet-version }}"
           Write-Host "Resolved ${{ matrix.dotnet-version }} to $exactVersion"
@@ -783,7 +797,7 @@ jobs:
         java-version: 17
 
     - name: Install Android SDK
-      if: (matrix.project-type == 'maui' || matrix.project-type == 'maui-blazor') && (matrix.os == 'ubuntu-24.04' || matrix.os == 'ubuntu-24.04-arm' || matrix.os == 'macos-15' || matrix.os == 'windows-11-vs2026-arm') && steps.cache-build.outputs.cache-hit != 'true'
+      if: (matrix.project-type == 'maui' || matrix.project-type == 'maui-blazor') && (matrix.os == 'ubuntu-24.04' || matrix.os == 'ubuntu-24.04-arm' || runner.os == 'macOS' || matrix.os == 'windows-11-vs2026-arm') && steps.cache-build.outputs.cache-hit != 'true'
       uses: android-actions/setup-android@v3
       with:
           cmdline-tools-version: 10406996
@@ -791,7 +805,7 @@ jobs:
           packages: 'platform-tools'
   
     - name: Install Android SDK Tools
-      if: (matrix.project-type == 'maui' || matrix.project-type == 'maui-blazor') && matrix.os == 'macos-15'  && steps.cache-build.outputs.cache-hit != 'true'
+      if: (matrix.project-type == 'maui' || matrix.project-type == 'maui-blazor') && runner.os == 'macOS'  && steps.cache-build.outputs.cache-hit != 'true'
       run: sdkmanager "build-tools;32.0.0" "platforms;android-34"
 
     - name: Download Metalama and create global.json
@@ -799,30 +813,26 @@ jobs:
       shell: pwsh
       run: ./Build.ps1 prepare --sdk-version ${{ env.DOTNET_CLEANED_VERSION }} --nologo --no-progress; type global.json; type nuget.config;
 
-    # ─── Xcode selection — READ THIS BEFORE TOUCHING (this breakage keeps recurring) ───
+    # ─── Xcode selection ───────────────────────────────────────────────────────────
     #
-    # Symptom that reappeared ~10 times:
+    # The .NET iOS/MacCatalyst workload demands a specific Xcode:
     #   error : This version of .NET for iOS/MacCatalyst (NN.N.xxxxx) requires
     #           Xcode NN.N. The current version of Xcode is MM.M.
     #
-    # The .NET iOS/MacCatalyst workload demands a specific Xcode. We cannot simply
-    # take the newest Xcode: setup-xcode can only SELECT an Xcode already baked into
-    # the macos-15 runner image, and that image lags Apple by weeks. We also cannot
-    # take the newest workload: it routinely needs an Xcode the image does not have
-    # yet. The full rationale is on the macOS MAUI version pins in the env block at
-    # the top of this file; CLAUDE.md documents how to move the pins forward.
-    #
-    # So we select the exact Xcode that the PINNED workload set requires. The Xcode
-    # and SDK pins are one matched dotnet/macios release and are bumped together.
+    # setup-xcode can only SELECT an Xcode already on the runner image; it cannot
+    # download one. We select the newest stable Xcode on the image, which matches
+    # the latest workload whenever the image has caught up with Apple. When it has
+    # not, the error above is expected: see the overrides in the env block at the
+    # top of this file, and CLAUDE.md.
     # ───────────────────────────────────────────────────────────────────────────────
     - name: Select Xcode
       uses: maxim-lobanov/setup-xcode@v1
-      if: (matrix.project-type == 'maui' || matrix.project-type == 'maui-blazor') && matrix.os == 'macos-15' && steps.cache-build.outputs.cache-hit != 'true'
+      if: (matrix.project-type == 'maui' || matrix.project-type == 'maui-blazor') && runner.os == 'macOS' && steps.cache-build.outputs.cache-hit != 'true'
       with:
-        xcode-version: ${{ matrix.dotnet-version == '10.0' && env.MACOS_MAUI_XCODE_10_0 || env.MACOS_MAUI_XCODE_11_0 }}
+        xcode-version: ${{ matrix.dotnet-version == '10.0' && (env.MACOS_MAUI_XCODE_10_0 || 'latest-stable') || (env.MACOS_MAUI_XCODE_11_0 || 'latest-stable') }}
 
     - name: Configure Xcode
-      if: (matrix.project-type == 'maui' || matrix.project-type == 'maui-blazor') && matrix.os == 'macos-15'  && steps.cache-build.outputs.cache-hit != 'true'
+      if: (matrix.project-type == 'maui' || matrix.project-type == 'maui-blazor') && runner.os == 'macOS'  && steps.cache-build.outputs.cache-hit != 'true'
       run: |
         sudo xcodebuild -license accept
         sudo xcodebuild -runFirstLaunch
@@ -859,17 +869,12 @@ jobs:
         $os = '${{ matrix.os }}'
         if ($os -eq 'windows-latest' -or $os -eq 'windows-11-vs2026-arm') {
           dotnet workload install maui
-        } elseif ($os -eq 'macos-15') {
-          # macOS builds the iOS + Mac Catalyst TFMs. Pin the workload set to the
-          # same Xcode-compatible version as the SDK (see the macOS MAUI version
-          # pins in the env block and CLAUDE.md) so it does not resolve to a newer
-          # workload that needs an Xcode absent from the runner image.
-          #
-          # For .NET 10 the workload set version IS the SDK version, so the SDK
-          # pin doubles as the set pin. The .NET 11 previews version the two
-          # independently, so that band pins the set explicitly.
+        } elseif ($IsMacOS) {
+          # macOS builds the iOS + Mac Catalyst TFMs. Without --version, the
+          # latest workload set of the SDK is installed. An override from the env
+          # block pins it instead.
           $workloadSet = @{
-            '10.0' = '${{ steps.get-exact-version.outputs.exact-version }}'
+            '10.0' = '${{ env.MACOS_MAUI_WORKLOADSET_10_0 }}'
             '11.0' = '${{ env.MACOS_MAUI_WORKLOADSET_11_0 }}'
           }['${{ matrix.dotnet-version }}']
           $pinArgs = if ($workloadSet) { @('--version', $workloadSet) } else { @() }
@@ -1240,7 +1245,7 @@ jobs:
             versionGroups[result.dotnetVersion][result.variant][result.projectType][result.os] = result;
 
             // Tally exact SDK versions per .NET band + variant. Most cells use
-            // the latest SDK; some (e.g. macOS MAUI) are pinned to an older one, so
+            // the latest SDK; some (e.g. a macOS MAUI override) use an older one, so
             // the headline is the most common version and deviating cells are annotated.
             if (result.exactVersion) {
               const exactKey = `${result.dotnetVersion}-${result.variant}`;
@@ -1338,7 +1343,7 @@ jobs:
                                      result.status === 'cancelled' ? '⚠️' :
                                      result.status === 'skipped' ? '🚫' : '❓';
                     // Show the SDK version when this cell used a different one than
-                    // the table headline (e.g. macOS MAUI jobs pinned to an older SDK).
+                    // the table headline (e.g. macOS MAUI jobs with an override).
                     const versionSuffix = result.exactVersion && result.exactVersion !== exactVer
                       ? ` ${result.exactVersion}`
                       : '';
